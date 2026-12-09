@@ -466,7 +466,7 @@ function рисуйКаталог() {
 let показаноТестов = 48;
 const размерПорции = 48;
 function рисуйСписок(сброс = true) {
-  const рез = {...читать(), ...облачныеРезультаты};
+  const рез = соцПользователь ? облачныеРезультаты : (юзер ? {} : читать());
   const л = ТЕСТЫ.map((т, i) => [т, i]).filter(([т]) =>
     (кат === 'Все' || т.кат === кат) && (!запрос || т.название.toLowerCase().includes(запрос)));
   if (сброс) показаноТестов = размерПорции;
@@ -635,7 +635,7 @@ $('э-профиль').addEventListener('click', e => {
 const SUPABASE_URL = 'https://jmorgraxdgcszwcnvvji.supabase.co';
 const SUPABASE_KEY = 'sb_publishable_Fp7FIx30O0M7OPa793HdTA_aovBzjtN';
 const db = window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, {
-  auth:{persistSession:true,autoRefreshToken:true,detectSessionInUrl:true}
+  auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}
 }) : null;
 let соцПользователь = null, соцПрофиль = null, соцГотово = false, соцПосты = [], соцПоискТаймер = 0;
 const соцЭкр = v => String(v ?? '').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -643,19 +643,31 @@ const соцДата = v => {try{return new Date(v).toLocaleString('ru-RU',{day:
 const соцСообщение = m => { if(тг&&тг.showAlert)тг.showAlert(m); else alert(m); };
 async function соцИнициализация(){
   if(!db)return;
-  const {data:{session}}=await db.auth.getSession();
-  if(session){соцПользователь=session.user;await соцЗагрузитьПрофиль();return;}
-  const initData = window.Telegram?.WebApp?.initData || '';
+  соцПользователь=null; соцПрофиль=null;
+  const initData=window.Telegram?.WebApp?.initData||'';
   if(!initData){соцГотово=true;return;}
   try{
+    // Telegram identity is verified on every Mini App launch; no account session is reused.
     const {data,error}=await db.functions.invoke('telegram-auth',{body:{initData}});
     if(error)throw error;
     if(!data?.token_hash)throw new Error('Сервер не вернул токен входа');
-    const {error:authError}=await db.auth.verifyOtp({token_hash:data.token_hash,type:'magiclink'});
+    const {data:authData,error:authError}=await db.auth.verifyOtp({token_hash:data.token_hash,type:'magiclink'});
     if(authError)throw authError;
+    const user=authData?.user;
+    const telegramId=String(window.Telegram?.WebApp?.initDataUnsafe?.user?.id||'');
+    const authenticatedTelegramId=String(user?.user_metadata?.telegram_id||'');
+    if(!user||!telegramId||authenticatedTelegramId!==telegramId){
+      await db.auth.signOut({scope:'local'});
+      throw new Error('Telegram identity mismatch');
+    }
+    соцПользователь=user;
     await соцЗагрузитьПрофиль();
-  }catch(e){console.error('Telegram auth:',e);соцСообщение('Не удалось подтвердить Telegram. Проверьте настройку серверной функции.');}
-  соцГотово=true;
+  }catch(e){
+    console.error('Telegram auth:',e);
+    соцПользователь=null; соцПрофиль=null;
+    try{await db.auth.signOut({scope:'local'});}catch(_){}
+    соцСообщение('Не удалось подтвердить текущий Telegram-аккаунт. Закройте и заново откройте приложение через нужный аккаунт Telegram.');
+  }finally{соцГотово=true;}
 }
 async function соцЗагрузитьПрофиль(){
   const {data:{user}}=await db.auth.getUser(); соцПользователь=user;
@@ -724,7 +736,6 @@ async function соцЗагрузитьРеакцииИКомментарии(){
 }
 async function соцСоздатьПост(){
   if(!соцТребуетВхода())return;
-  await соцСинхронизироватьЛокальныеРезультаты();
   const {data,error}=await db.from('test_results').select('test_id,test_title,result_percent,result_label,completed_at').eq('user_id',соцПользователь.id).order('completed_at',{ascending:false}).limit(500);
   if(error){console.error(error);соцСообщение('Не удалось загрузить результаты аккаунта.');return;}
   if(!data?.length){соцСообщение('В аккаунте пока нет результатов. Сначала пройдите тест.');return;}
@@ -817,7 +828,7 @@ const _рисуйПрофильСоц=рисуйПрофиль;
  _рисуйПрофильСоц();const root=$('э-профиль');
  root.insertAdjacentHTML('beforeend','<div class="заг">Найти людей</div><input id="поиск-людей" class="соц-поле" maxlength="32" placeholder="Telegram username"><div id="результат-поиска"></div><div class="заг">Заявки в друзья</div><div id="заявки-друзья"></div><div class="заг">Мои друзья</div><div id="список-друзей"></div><div class="заг">Мои публикации</div><div id="мои-посты"><div class="соц-пусто">Загрузка…</div></div><p class="соц-заметка">История результатов хранится в аккаунте и доступна на всех устройствах. Она приватна, пока вы сами не опубликуете результат.</p>');
  const inp=$('поиск-людей');inp.addEventListener('input',()=>{clearTimeout(соцПоискТаймер);соцПоискТаймер=setTimeout(()=>соцПоискЛюдей(inp.value),250);});
- if(соцПользователь){соцСинхронизироватьЛокальныеРезультаты().then(соцЗагрузитьРезультатыАккаунта);
+ if(соцПользователь){соцЗагрузитьРезультатыАккаунта();
  db.from('friend_requests').select('id,sender_id,created_at,profiles!friend_requests_sender_id_fkey(id,username,display_name,avatar_url)').eq('receiver_id',соцПользователь.id).eq('status','pending').order('created_at',{ascending:false}).then(({data})=>{const el=$('заявки-друзья');if(el)el.innerHTML=(data||[]).map(x=>'<div class="соц-строка">'+соцПрофильКнопка(x.profiles||{})+'<button class="соц-кнопка" data-accept-request="'+x.id+'">Принять</button></div>').join('')||'<div class="соц-мелкий">Новых заявок нет.</div>';});
  db.from('friendships').select('user_a,user_b').or('user_a.eq.'+соцПользователь.id+',user_b.eq.'+соцПользователь.id).then(async({data})=>{const ids=(data||[]).map(x=>x.user_a===соцПользователь.id?x.user_b:x.user_a);const el=$('список-друзей');if(!el)return;if(!ids.length){el.innerHTML='<div class="соц-мелкий">Пока нет друзей.</div>';return;}const {data:people}=await db.from('profiles').select('id,username,display_name,avatar_url').in('id',ids);el.innerHTML=(people||[]).map(соцПрофильКнопка).join('');});
  db.from('posts').select('id,test_title,result_percent,result_label,caption,created_at').eq('author_id',соцПользователь.id).order('created_at',{ascending:false}).limit(30).then(({data,error})=>{const el=$('мои-посты');if(el)el.innerHTML=error?'<div class="соц-пусто">Не удалось загрузить публикации.</div>':(data||[]).map(x=>'<article class="соц-карточка" data-post="'+x.id+'" role="button" tabindex="0" style="cursor:pointer"><b>'+соцЭкр(x.test_title)+'</b><div class="соц-результат">'+Math.round(x.result_percent)+'% · '+соцЭкр(x.result_label)+'</div><p class="соц-подпись">'+соцЭкр(x.caption)+'</p><button class="соц-кнопка" data-delete-post="'+x.id+'">Удалить публикацию</button></article>').join('')||'<div class="соц-пусто">Вы ещё ничего не публиковали.</div>';});
@@ -852,8 +863,23 @@ function соцПодписаться(){
   .on('postgres_changes',{event:'*',schema:'public',table:'post_reactions'},()=>{if(текущий==='посты')загрузитьЛенту();})
   .subscribe();
 }
-if(db){db.auth.onAuthStateChange((_event,session)=>{соцПользователь=session?.user||null;if(соцПользователь){setTimeout(async()=>{await соцЗагрузитьПрофиль();await соцСинхронизироватьЛокальныеРезультаты();await соцЗагрузитьРезультатыАккаунта();соцОбновитьБейдж();соцПодписаться();if(текущий==='профиль')рисуйПрофиль();},0);}else{соцПрофиль=null;if(соцКанал){db.removeChannel(соцКанал);соцКанал=null;}}});}
-соцИнициализация().then(async()=>{if(соцПользователь){await соцСинхронизироватьЛокальныеРезультаты();await соцЗагрузитьРезультатыАккаунта();соцОбновитьБейдж();соцПодписаться();if(текущий==='профиль')рисуйПрофиль();}});
+соцИнициализация().then(async()=>{
+  if(соцПользователь){
+    await соцЗагрузитьРезультатыАккаунта();
+    await соцОбновитьБейдж();
+    соцПодписаться();
+    облачныеРезультаты={};
+    const {data:cloudRows,error:cloudError}=await db.from('test_results').select('test_id,result_percent,result_label,result_data,completed_at').eq('user_id',соцПользователь.id).limit(1000);
+    if(!cloudError){for(const row of (cloudRows||[])){облачныеРезультаты[row.test_id]={общ:Number(row.result_percent)||0,уровень:row.result_label,дата:row.completed_at};}}
+    рисуйСписок();
+    if(текущий==='профиль')рисуйПрофиль();
+  }else{
+    облачныеРезультаты={};рисуйСписок();
+    const results=$('аккаунт-пройденные-тесты');
+    if(results)results.innerHTML='<div class="соц-пусто">Войдите через Telegram, чтобы видеть результаты этого аккаунта.</div>';
+    const counter=$('счётчик-результатов');if(counter)counter.textContent='—';
+  }
+});
 
 async function соцОткрытьПост(id){
   if(!id)return;
