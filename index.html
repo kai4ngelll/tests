@@ -205,6 +205,7 @@ body.без-низа #низ{transform:translateY(100%)}
 .соц-подпись{font-size:14px;line-height:1.45;margin:10px 0;white-space:pre-wrap;overflow-wrap:anywhere}
 .соц-результат{padding:12px;background:var(--фон);border-radius:6px;margin-top:10px;font-weight:800}
 .соц-действия{display:flex;gap:8px;align-items:center;margin-top:12px;flex-wrap:wrap}
+.результаты-панель{margin:0 0 10px; padding-bottom:2px}
 .соц-действия button{padding:8px 10px;border:1.5px solid var(--чернила);border-radius:6px;font-size:12px;font-weight:800}
 .соц-действия button.выбран{background:var(--жёлтый)}
 .соц-коммент{border-top:1px solid #ddd;padding:10px 0 0;margin-top:10px;font-size:13px}
@@ -440,6 +441,7 @@ document.querySelectorAll('#низ button').forEach(к => к.addEventListener('c
 
 /* ---------- каталог ---------- */
 let кат = 'Все', запрос = '';
+let облачныеРезультаты = {}; // результаты аккаунта, используемые в общем каталоге
 
 function рисуйКаталог() {
   const категории = ['Все', ...new Set(ТЕСТЫ.map(т => т.кат))];
@@ -464,7 +466,7 @@ function рисуйКаталог() {
 let показаноТестов = 48;
 const размерПорции = 48;
 function рисуйСписок(сброс = true) {
-  const рез = читать();
+  const рез = {...читать(), ...облачныеРезультаты};
   const л = ТЕСТЫ.map((т, i) => [т, i]).filter(([т]) =>
     (кат === 'Все' || т.кат === кат) && (!запрос || т.название.toLowerCase().includes(запрос)));
   if (сброс) показаноТестов = размерПорции;
@@ -687,8 +689,11 @@ async function соцЗагрузитьРезультатыАккаунта(){
   if(!соцПользователь){box.innerHTML='<div class="соц-пусто">Войдите через Telegram, чтобы видеть общую историю аккаунта.</div>';return;}
   const {data,error,count}=await db.from('test_results').select('test_id,test_title,result_percent,result_label,completed_at',{count:'exact'}).eq('user_id',соцПользователь.id).order('completed_at',{ascending:false}).limit(500);
   if(error){console.error('Не удалось загрузить результаты аккаунта:',error);box.innerHTML='<div class="соц-пусто">Не удалось загрузить историю. Попробуйте обновить страницу.</div>';return;}
+  облачныеРезультаты={};
+  (data||[]).forEach(x=>{облачныеРезультаты[String(x.test_id)]={общ:Number(x.result_percent)||0,дата:x.completed_at,label:x.result_label};});
   const counter=$('счётчик-результатов');if(counter)counter.textContent=String(count??data?.length??0);
-  box.innerHTML=(data||[]).length?'<div class="соц-действия" style="justify-content:flex-end"><button class="соц-кнопка" id="удалить-все-результаты">Удалить все результаты аккаунта</button></div>'+(data||[]).map(x=>'<article class="соц-карточка"><b>'+соцЭкр(x.test_title)+'</b><div class="соц-результат">'+Math.round(Number(x.result_percent)||0)+'% · '+соцЭкр(x.result_label||'Результат')+'</div><div class="соц-мелкий">Пройден '+соцДата(x.completed_at)+'</div></article>').join(''):'<div class="соц-пусто">Пока нет сохранённых результатов тестов.</div>';
+  if(текущий==='тесты')рисуйСписок();
+  box.innerHTML=(data||[]).length?'<div class="соц-действия результаты-панель" style="justify-content:flex-end"><button class="соц-кнопка" id="удалить-все-результаты">Удалить все результаты аккаунта</button></div>'+(data||[]).map(x=>'<article class="соц-карточка"><b>'+соцЭкр(x.test_title)+'</b><div class="соц-результат">'+Math.round(Number(x.result_percent)||0)+'% · '+соцЭкр(x.result_label||'Результат')+'</div><div class="соц-мелкий">Пройден '+соцДата(x.completed_at)+'</div></article>').join(''):'<div class="соц-пусто">Пока нет сохранённых результатов тестов.</div>';
   const del=$('удалить-все-результаты');if(del)del.onclick=async()=>{const ok=window.confirm('Удалить все результаты тестов этого аккаунта на всех устройствах? Это действие нельзя отменить.');if(!ok)return;del.disabled=true;const {error}=await db.from('test_results').delete().eq('user_id',соцПользователь.id);if(error){console.error(error);соцСообщение('Не удалось удалить результаты. Проверьте права доступа базы.');del.disabled=false;return;}await соцЗагрузитьРезультатыАккаунта();соцСообщение('Все результаты аккаунта удалены.');};
 }
 function соцТребуетВхода(){if(!соцПользователь){соцСообщение('Откройте приложение через Telegram-бота Tests For All Cases, чтобы войти и пользоваться социальной частью.');return false;}return true;}
@@ -847,8 +852,8 @@ function соцПодписаться(){
   .on('postgres_changes',{event:'*',schema:'public',table:'post_reactions'},()=>{if(текущий==='посты')загрузитьЛенту();})
   .subscribe();
 }
-if(db){db.auth.onAuthStateChange((_event,session)=>{соцПользователь=session?.user||null;if(соцПользователь){setTimeout(async()=>{await соцЗагрузитьПрофиль();await соцСинхронизироватьЛокальныеРезультаты();соцОбновитьБейдж();соцПодписаться();if(текущий==='профиль')рисуйПрофиль();},0);}else{соцПрофиль=null;if(соцКанал){db.removeChannel(соцКанал);соцКанал=null;}}});}
-соцИнициализация().then(async()=>{if(соцПользователь){await соцСинхронизироватьЛокальныеРезультаты();соцОбновитьБейдж();соцПодписаться();if(текущий==='профиль')рисуйПрофиль();}});
+if(db){db.auth.onAuthStateChange((_event,session)=>{соцПользователь=session?.user||null;if(соцПользователь){setTimeout(async()=>{await соцЗагрузитьПрофиль();await соцСинхронизироватьЛокальныеРезультаты();await соцЗагрузитьРезультатыАккаунта();соцОбновитьБейдж();соцПодписаться();if(текущий==='профиль')рисуйПрофиль();},0);}else{соцПрофиль=null;if(соцКанал){db.removeChannel(соцКанал);соцКанал=null;}}});}
+соцИнициализация().then(async()=>{if(соцПользователь){await соцСинхронизироватьЛокальныеРезультаты();await соцЗагрузитьРезультатыАккаунта();соцОбновитьБейдж();соцПодписаться();if(текущий==='профиль')рисуйПрофиль();}});
 
 async function соцОткрытьПост(id){
   if(!id)return;
